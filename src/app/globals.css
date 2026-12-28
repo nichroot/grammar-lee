@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f5f5f3;
+  --surface: #ffffff;
+  --surface-muted: #ecece8;
+  --border: #dcdcd6;
+  --text: #141414;
+  --text-muted: #5a5a54;
+  --accent: #d71921;
+  --accent-soft: #fdeaea;
+  --accent-text: #ffffff;
+  --chip-active-bg: #141414;
+  --chip-active-text: #ffffff;
+}
+
+.dark {
+  --bg: #0c0c0c;
+  --surface: #171717;
+  --surface-muted: #222222;
+  --border: #2e2e2e;
+  --text: #f3f3f1;
+  --text-muted: #a1a19a;
+  --accent: #e5252d;
+  --accent-soft: #2e1517;
+  --accent-text: #ffffff;
+  --chip-active-bg: #f3f3f1;
+  --chip-active-text: #0c0c0c;
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-inter), var(--font-malayalam), system-ui, -apple-system,
+    sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-readable {
+  font-family: var(--font-malayalam), var(--font-inter), system-ui, sans-serif;
+  line-height: 1.6;
+}
+
+/* Crisp subtle dot-matrix header texture inspired by Nothing OS */
+.nothing-dots {
+  background-image: radial-gradient(
+    var(--border) 1px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
+}
+
+/* Smooth scrollbar hiding for horizontal tone chips on phone */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
