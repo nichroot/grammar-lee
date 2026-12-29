@@ -26,9 +26,7 @@ export const metadata: Metadata = {
     title: "grammar·lee",
   },
   icons: {
-    icon: [
-      { url: "/icons/icon-192.svg", type: "image/svg+xml" },
-    ],
+    icon: [{ url: "/icons/icon-192.svg", type: "image/svg+xml" }],
     apple: "/icons/icon-192.svg",
   },
 };
@@ -36,8 +34,6 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#f5f5f3" },
     { media: "(prefers-color-scheme: dark)", color: "#0c0c0c" },
@@ -62,13 +58,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${inter.variable} ${notoMalayalam.variable}`}>
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${inter.variable} ${notoMalayalam.variable}`}
+    >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body className="min-h-dvh antialiased">
-        {children}
-      </body>
+      <body className="min-h-dvh antialiased">{children}</body>
     </html>
   );
 }

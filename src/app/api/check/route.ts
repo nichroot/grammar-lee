@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { CheckResult, OutputMode, Tone } from "@/lib/types";
 
+// Deploy close to India (Mumbai) for fast responses on mobile networks
+export const preferredRegion = "bom1";
+
 const MAX_INPUT_CHARS = 3000;
+const GEMINI_TIMEOUT_MS = 20000;
 
 const TONE_INSTRUCTIONS: Record<Tone, string> = {
   natural:
@@ -89,6 +93,41 @@ function isMostlyMalayalam(text: string): boolean {
   return malayalamCount >= latinCount;
 }
 
+function safeParseResult(raw: string): CheckResult | null {
+  try {
+    const obj = JSON.parse(raw) as Partial<CheckResult>;
+    if (
+      typeof obj.polishedText !== "string" ||
+      !obj.polishedText.trim() ||
+      typeof obj.checkTranslation !== "string" ||
+      !obj.checkTranslation.trim() ||
+      (obj.polishedLanguage !== "en" && obj.polishedLanguage !== "ml") ||
+      (obj.checkTranslationLanguage !== "en" &&
+        obj.checkTranslationLanguage !== "ml")
+    ) {
+      return null;
+    }
+    return {
+      detectedLanguage:
+        obj.detectedLanguage === "en" ||
+        obj.detectedLanguage === "ml" ||
+        obj.detectedLanguage === "mixed"
+          ? obj.detectedLanguage
+          : "en",
+      polishedLanguage: obj.polishedLanguage,
+      polishedText: obj.polishedText.trim(),
+      checkTranslationLanguage: obj.checkTranslationLanguage,
+      checkTranslation: obj.checkTranslation.trim(),
+      changes: Array.isArray(obj.changes)
+        ? obj.changes.filter((c): c is string => typeof c === "string").slice(0, 4)
+        : [],
+      toneNote: typeof obj.toneNote === "string" ? obj.toneNote.trim() : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     const requiredPin = process.env.APP_PIN?.trim();
@@ -113,7 +152,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const body = await req.json();
+    let body: { text?: unknown; tone?: unknown; outputMode?: unknown };
+    try {
+      body = (await req.json()) as {
+        text?: unknown;
+        tone?: unknown;
+        outputMode?: unknown;
+      };
+    } catch {
+      return NextResponse.json(
+        { error: "INVALID_JSON", message: "Invalid request body." },
+        { status: 400 }
+      );
+    }
+
     const rawText = typeof body?.text === "string" ? body.text.trim() : "";
     const tone: Tone = isValidTone(body?.tone) ? body.tone : "natural";
     const outputMode: OutputMode = isValidOutputMode(body?.outputMode)
@@ -160,33 +212,41 @@ export async function POST(req: NextRequest) {
       model
     )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-    const callGemini = async (extraInstruction?: string) =>
-      fetch(geminiUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [
+    const callGemini = async (extraInstruction?: string) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+      try {
+        return await fetch(geminiUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [
+                {
+                  text: extraInstruction
+                    ? `${systemPrompt}\n${extraInstruction}`
+                    : systemPrompt,
+                },
+              ],
+            },
+            contents: [
               {
-                text: extraInstruction
-                  ? `${systemPrompt}\n${extraInstruction}`
-                  : systemPrompt,
+                role: "user",
+                parts: [{ text: rawText }],
               },
             ],
-          },
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: rawText }],
+            generationConfig: {
+              temperature: 0.2,
+              responseMimeType: "application/json",
+              responseSchema: RESPONSE_SCHEMA,
             },
-          ],
-          generationConfig: {
-            temperature: 0.2,
-            responseMimeType: "application/json",
-            responseSchema: RESPONSE_SCHEMA,
-          },
-        }),
-      });
+          }),
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
 
     let response = await callGemini();
 
@@ -208,40 +268,59 @@ export async function POST(req: NextRequest) {
     let data = await response.json();
     let candidateText =
       data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+    let parsed = candidateText ? safeParseResult(candidateText) : null;
 
-    if (!candidateText) {
+    if (!parsed) {
       return NextResponse.json(
         {
-          error: "EMPTY_RESPONSE",
-          message: "No suggestion came back. Please try again.",
+          error: "INVALID_RESPONSE",
+          message: "No clean suggestion came back. Please try again.",
         },
         { status: 502 }
       );
     }
 
-    let parsed = JSON.parse(candidateText) as CheckResult;
-
-    // Guard against Gemini occasionally slipping into Manglish/Latin when Malayalam script is required
-    const needsMalayalamRetry =
-      (parsed.polishedLanguage === "ml" && !isMostlyMalayalam(parsed.polishedText)) ||
+    // Retry once if Gemini slipped into Manglish OR returned the same language in both cards
+    const needsRetry =
+      parsed.polishedLanguage === parsed.checkTranslationLanguage ||
+      (parsed.polishedLanguage === "ml" &&
+        !isMostlyMalayalam(parsed.polishedText)) ||
       (parsed.checkTranslationLanguage === "ml" &&
         !isMostlyMalayalam(parsed.checkTranslation));
 
-    if (needsMalayalamRetry) {
-      response = await callGemini(
-        "RETRY WARNING: Your previous output used English/Latin letters (Manglish) instead of Malayalam script. Rewrite every Malayalam field strictly in pure Malayalam Unicode script (മലയാളം ലിപി) with zero romanized words."
-      );
-      if (response.ok) {
-        data = await response.json();
-        candidateText = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-        if (candidateText) {
-          parsed = JSON.parse(candidateText) as CheckResult;
+    if (needsRetry) {
+      try {
+        response = await callGemini(
+          "RETRY WARNING: Ensure checkTranslationLanguage is the OPPOSITE of polishedLanguage, and write every Malayalam field strictly in pure Malayalam Unicode script (മലയാളം ലിപി) with zero romanized/Manglish words."
+        );
+        if (response.ok) {
+          data = await response.json();
+          candidateText =
+            data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+          const retryParsed = candidateText
+            ? safeParseResult(candidateText)
+            : null;
+          if (retryParsed) {
+            parsed = retryParsed;
+          }
         }
+      } catch {
+        // Keep the first valid response if retry times out
       }
     }
 
     return NextResponse.json(parsed);
   } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return NextResponse.json(
+        {
+          error: "TIMEOUT",
+          message:
+            "That took too long. Your message is safe—please check internet and try again.",
+        },
+        { status: 504 }
+      );
+    }
     console.error("Unexpected /api/check error:", err);
     return NextResponse.json(
       {

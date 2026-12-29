@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  Bookmark,
   Check,
   ClipboardPaste,
   Copy,
@@ -14,30 +15,79 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import {
   TONE_OPTIONS,
+  type ActiveSession,
   type CheckResult,
   type DraftItem,
   type Tone,
 } from "@/lib/types";
 
 const DRAFTS_KEY = "grammar-lee-drafts-v1";
+const SESSION_KEY = "grammar-lee-active-session-v1";
 const THEME_KEY = "grammar-lee-theme";
 const FONT_SIZE_KEY = "grammar-lee-font-size";
 const PIN_KEY = "grammar-lee-pin";
-const MAX_DRAFTS = 20;
+const MAX_DRAFTS = 40;
 
 type FontScale = "normal" | "large";
 
+type ClearedSnapshot = {
+  input: string;
+  tone: Tone;
+  result: CheckResult | null;
+};
+
+function readJson<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(key: string, value: unknown): boolean {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function fallbackCopy(text: string): boolean {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export default function GrammarLeeApp() {
+  const [hydrated, setHydrated] = useState(false);
   const [input, setInput] = useState("");
   const [tone, setTone] = useState<Tone>("natural");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CheckResult | null>(null);
 
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">("idle");
   const [copiedKey, setCopiedKey] = useState<"polished" | "check" | null>(null);
   const [isDark, setIsDark] = useState(false);
   const [fontScale, setFontScale] = useState<FontScale>("large");
@@ -45,22 +95,86 @@ export default function GrammarLeeApp() {
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
   const [showDrafts, setShowDrafts] = useState(false);
 
+  const [undoSnapshot, setUndoSnapshot] = useState<ClearedSnapshot | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [pin, setPin] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
   const [pinInput, setPinInput] = useState("");
 
   const resultRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const latestStateRef = useRef({ input: "", tone: "natural" as Tone, result: null as CheckResult | null });
+
+  // Always keep a ref with the latest state for synchronous pagehide/visibility saves
+  useEffect(() => {
+    latestStateRef.current = { input, tone, result };
+  }, [input, tone, result]);
+
+  const persistActiveSession = useCallback(
+    (nextInput: string, nextTone: Tone, nextResult: CheckResult | null) => {
+      if (!nextInput.trim() && !nextResult) {
+        try {
+          localStorage.removeItem(SESSION_KEY);
+          setSaveStatus("idle");
+        } catch {
+          setSaveStatus("error");
+        }
+        return;
+      }
+
+      const payload: ActiveSession = {
+        input: nextInput,
+        tone: nextTone,
+        result: nextResult,
+        updatedAt: Date.now(),
+      };
+      const ok = writeJson(SESSION_KEY, payload);
+      setSaveStatus(ok ? "saved" : "error");
+    },
+    []
+  );
+
+  const upsertDraft = useCallback(
+    (
+      draftInput: string,
+      draftTone: Tone,
+      draftResult: CheckResult | null
+    ) => {
+      const cleaned = draftInput.trim();
+      if (!cleaned) return;
+
+      setDrafts((prev) => {
+        const existing = prev.find((d) => d.input.trim() === cleaned);
+        // Never overwrite a checked draft with an unchecked snapshot
+        const resolvedResult = draftResult ?? existing?.result ?? null;
+        const newItem: DraftItem = {
+          id: existing?.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          input: draftInput,
+          tone: draftTone,
+          outputMode: "auto",
+          result: resolvedResult,
+          updatedAt: Date.now(),
+        };
+        const next = [
+          newItem,
+          ...prev.filter((d) => d.input.trim() !== cleaned),
+        ].slice(0, MAX_DRAFTS);
+        writeJson(DRAFTS_KEY, next);
+        return next;
+      });
+    },
+    []
+  );
 
   // Register service worker for PWA install + offline shell
   useEffect(() => {
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {
-        // Ignore registration errors in dev
-      });
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
   }, []);
 
-  // Load saved preferences, drafts, PIN, and any Android Share Target text
+  // Load saved preferences, history, active unsent session, PIN, and Share Target text
   useEffect(() => {
     setIsDark(document.documentElement.classList.contains("dark"));
 
@@ -69,25 +183,118 @@ export default function GrammarLeeApp() {
       if (savedScale === "normal" || savedScale === "large") {
         setFontScale(savedScale);
       }
-      const savedDrafts = localStorage.getItem(DRAFTS_KEY);
-      if (savedDrafts) {
-        setDrafts(JSON.parse(savedDrafts) as DraftItem[]);
-      }
       const savedPin = localStorage.getItem(PIN_KEY);
       if (savedPin) {
         setPin(savedPin);
       }
-    } catch {
-      // Ignore storage errors
+    } catch {}
+
+    const savedDrafts = readJson<DraftItem[]>(DRAFTS_KEY);
+    if (Array.isArray(savedDrafts)) {
+      setDrafts(savedDrafts);
     }
 
-    // Handle shared text from Android share sheet (Web Share Target)
+    const savedSession = readJson<ActiveSession>(SESSION_KEY);
     const params = new URLSearchParams(window.location.search);
-    const sharedText = params.get("text") || params.get("title") || "";
-    if (sharedText.trim()) {
-      setInput(sharedText.trim());
+    const sharedText = (params.get("text") || params.get("title") || "").trim();
+
+    if (sharedText) {
+      // Preserve any existing unsent draft into history before loading shared text
+      if (savedSession?.input?.trim() && savedSession.input.trim() !== sharedText) {
+        const archive: DraftItem = {
+          id: `${Date.now()}-prev`,
+          input: savedSession.input,
+          tone: savedSession.tone,
+          outputMode: "auto",
+          result: savedSession.result,
+          updatedAt: savedSession.updatedAt || Date.now(),
+        };
+        setDrafts((prev) => {
+          const next = [
+            archive,
+            ...prev.filter((d) => d.input.trim() !== archive.input.trim()),
+          ].slice(0, MAX_DRAFTS);
+          writeJson(DRAFTS_KEY, next);
+          return next;
+        });
+      }
+      setInput(sharedText);
+      if (savedSession?.tone) setTone(savedSession.tone);
+      setResult(null);
+      // Clean ?text= from URL so a later refresh won't overwrite newer edits
+      window.history.replaceState({}, "", window.location.pathname);
+    } else if (savedSession) {
+      if (typeof savedSession.input === "string") setInput(savedSession.input);
+      if (savedSession.tone) setTone(savedSession.tone);
+      if (savedSession.result) setResult(savedSession.result);
+      if (savedSession.input?.trim()) setSaveStatus("saved");
     }
+
+    setHydrated(true);
   }, []);
+
+  // Autosave active typing session immediately on changes (prevents loss on refresh / tab kill)
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = setTimeout(() => {
+      persistActiveSession(input, tone, result);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [hydrated, input, tone, result, persistActiveSession]);
+
+  // Also save synchronously when switching apps, hiding tab, or closing/refreshing on Android
+  useEffect(() => {
+    if (!hydrated) return;
+    const flushNow = () => {
+      const { input: curInput, tone: curTone, result: curResult } =
+        latestStateRef.current;
+      persistActiveSession(curInput, curTone, curResult);
+      // Also snapshot substantial unchecked drafts into History when leaving the app
+      if (curInput.trim().length >= 12) {
+        upsertDraft(curInput, curTone, curResult);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushNow();
+    };
+
+    window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushNow);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.removeEventListener("pagehide", flushNow);
+      window.removeEventListener("beforeunload", flushNow);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [hydrated, persistActiveSession, upsertDraft]);
+
+  // Auto-grow textarea comfortably as he types longer Facebook posts
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 140), 360);
+    el.style.height = `${nextHeight}px`;
+  }, [input, fontScale]);
+
+  // Clean up undo timer on unmount
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  // Close drafts drawer on Escape key
+  useEffect(() => {
+    if (!showDrafts) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowDrafts(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showDrafts]);
 
   const toggleTheme = () => {
     const nextDark = !isDark;
@@ -95,9 +302,7 @@ export default function GrammarLeeApp() {
     document.documentElement.classList.toggle("dark", nextDark);
     try {
       localStorage.setItem(THEME_KEY, nextDark ? "dark" : "light");
-    } catch {
-      // ignore
-    }
+    } catch {}
   };
 
   const toggleFontScale = () => {
@@ -105,52 +310,35 @@ export default function GrammarLeeApp() {
     setFontScale(next);
     try {
       localStorage.setItem(FONT_SIZE_KEY, next);
-    } catch {
-      // ignore
-    }
-  };
-
-  const saveDraft = (
-    draftInput: string,
-    draftTone: Tone,
-    draftResult: CheckResult
-  ) => {
-    const newItem: DraftItem = {
-      id: `${Date.now()}`,
-      input: draftInput,
-      tone: draftTone,
-      outputMode: "auto",
-      result: draftResult,
-      updatedAt: Date.now(),
-    };
-    const nextDrafts = [
-      newItem,
-      ...drafts.filter((d) => d.input !== draftInput),
-    ].slice(0, MAX_DRAFTS);
-    setDrafts(nextDrafts);
-    try {
-      localStorage.setItem(DRAFTS_KEY, JSON.stringify(nextDrafts));
-    } catch {
-      // ignore
-    }
+    } catch {}
   };
 
   const deleteDraft = (id: string) => {
-    const next = drafts.filter((d) => d.id !== id);
-    setDrafts(next);
-    try {
-      localStorage.setItem(DRAFTS_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
+    setDrafts((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      writeJson(DRAFTS_KEY, next);
+      return next;
+    });
+  };
+
+  const handleSaveDraftManually = () => {
+    if (!input.trim()) return;
+    upsertDraft(input, tone, result);
+    persistActiveSession(input, tone, result);
+    setSaveStatus("saved");
   };
 
   const runCheck = async (overridePin?: string) => {
+    if (loading) return;
     const trimmed = input.trim();
     if (!trimmed) {
       setError("Type or paste your message first.");
       return;
     }
+
+    // Save draft into history BEFORE making the network call so even offline/errors never lose it
+    upsertDraft(input, tone, result);
+    persistActiveSession(input, tone, result);
 
     setLoading(true);
     setError(null);
@@ -174,7 +362,12 @@ export default function GrammarLeeApp() {
         }),
       });
 
-      const data = await res.json();
+      let data: Partial<CheckResult> & { error?: string; message?: string } = {};
+      try {
+        data = await res.json();
+      } catch {
+        // Non-JSON response
+      }
 
       if (res.status === 401 && data?.error === "PIN_REQUIRED") {
         setShowPinModal(true);
@@ -183,21 +376,26 @@ export default function GrammarLeeApp() {
       }
 
       if (!res.ok) {
-        setError(data?.message || "Could not check right now. Please try again.");
+        setError(
+          data?.message ||
+            "Could not check right now. Your draft is saved safely on this phone."
+        );
         setLoading(false);
         return;
       }
 
       const parsed = data as CheckResult;
       setResult(parsed);
-      saveDraft(trimmed, tone, parsed);
+      upsertDraft(input, tone, parsed);
+      persistActiveSession(input, tone, parsed);
 
-      // Scroll result smoothly into view on phone
       setTimeout(() => {
         resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 100);
     } catch {
-      setError("No connection. Check internet and try again.");
+      setError(
+        "No connection. Your draft is saved safely—try again when online."
+      );
     } finally {
       setLoading(false);
     }
@@ -210,9 +408,7 @@ export default function GrammarLeeApp() {
     setPin(cleaned);
     try {
       localStorage.setItem(PIN_KEY, cleaned);
-    } catch {
-      // ignore
-    }
+    } catch {}
     setShowPinModal(false);
     setPinInput("");
     runCheck(cleaned);
@@ -222,7 +418,11 @@ export default function GrammarLeeApp() {
     try {
       const clip = await navigator.clipboard.readText();
       if (clip) {
+        if (input.trim() && input.trim() !== clip.trim()) {
+          upsertDraft(input, tone, result);
+        }
         setInput(clip);
+        setResult(null);
         setError(null);
       }
     } catch {
@@ -231,11 +431,18 @@ export default function GrammarLeeApp() {
   };
 
   const handleCopy = async (text: string, which: "polished" | "check") => {
+    let ok = false;
     try {
       await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      ok = fallbackCopy(text);
+    }
+
+    if (ok) {
       setCopiedKey(which);
       setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
+    } else {
       setError("Could not copy automatically. Please select and copy the text.");
     }
   };
@@ -245,27 +452,69 @@ export default function GrammarLeeApp() {
       try {
         await navigator.share({ text });
         return;
-      } catch {
-        // User cancelled share sheet
-        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return;
+        }
       }
     }
     await handleCopy(text, which);
   };
 
   const handleClear = () => {
+    if (!input.trim() && !result) return;
+
+    // Archive non-empty text into history AND offer a 6-second Undo toast
+    if (input.trim()) {
+      upsertDraft(input, tone, result);
+    }
+
+    setUndoSnapshot({ input, tone, result });
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = setTimeout(() => {
+      setUndoSnapshot(null);
+    }, 6000);
+
     setInput("");
     setResult(null);
     setError(null);
+    persistActiveSession("", tone, null);
   };
 
-  const textSizeClass = fontScale === "large" ? "text-[18px]" : "text-[15px]";
+  const handleUndoClear = () => {
+    if (!undoSnapshot) return;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setInput(undoSnapshot.input);
+    setTone(undoSnapshot.tone);
+    setResult(undoSnapshot.result);
+    persistActiveSession(
+      undoSnapshot.input,
+      undoSnapshot.tone,
+      undoSnapshot.result
+    );
+    setUndoSnapshot(null);
+  };
+
+  const handleRestoreDraft = (draft: DraftItem) => {
+    // Protect any unsent text currently in the editor before switching drafts
+    if (input.trim() && input.trim() !== draft.input.trim()) {
+      upsertDraft(input, tone, result);
+    }
+    setInput(draft.input);
+    setTone(draft.tone);
+    setResult(draft.result);
+    setError(null);
+    persistActiveSession(draft.input, draft.tone, draft.result);
+    setShowDrafts(false);
+  };
+
+  const textSizeClass = fontScale === "large" ? "text-[18px]" : "text-[16px]";
 
   const formatLangLabel = (lang: "en" | "ml") =>
     lang === "ml" ? "മലയാളം" : "English";
 
   return (
-    <div className="min-h-dvh pb-14" style={{ backgroundColor: "var(--bg)" }}>
+    <div className="min-h-dvh pb-16" style={{ backgroundColor: "var(--bg)" }}>
       {/* Top Bar */}
       <header
         className="sticky top-0 z-20 border-b backdrop-blur-md nothing-dots"
@@ -306,7 +555,7 @@ export default function GrammarLeeApp() {
               type="button"
               onClick={() => setShowDrafts(true)}
               aria-label="Saved drafts"
-              title="Saved drafts"
+              title="Saved drafts on this phone"
               className="relative flex h-10 w-10 items-center justify-center rounded-full border transition active:scale-95"
               style={{
                 borderColor: "var(--border)",
@@ -353,14 +602,14 @@ export default function GrammarLeeApp() {
             backgroundColor: "var(--surface)",
           }}
         >
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <span
               className="text-xs font-medium uppercase tracking-wider"
               style={{ color: "var(--text-muted)" }}
             >
-              Your draft (English / മലയാളം / Manglish)
+              Your draft
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={handlePaste}
@@ -374,33 +623,50 @@ export default function GrammarLeeApp() {
                 Paste
               </button>
               {input && (
-                <button
-                  type="button"
-                  onClick={handleClear}
-                  aria-label="Clear text"
-                  className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold transition active:scale-95"
-                  style={{
-                    backgroundColor: "var(--surface-muted)",
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Clear
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSaveDraftManually}
+                    aria-label="Save draft to history"
+                    title="Save to history"
+                    className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold transition active:scale-95"
+                    style={{
+                      backgroundColor: "var(--surface-muted)",
+                      color: "var(--text)",
+                    }}
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClear}
+                    aria-label="Clear text"
+                    className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold transition active:scale-95"
+                    style={{
+                      backgroundColor: "var(--surface-muted)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Clear
+                  </button>
+                </>
               )}
             </div>
           </div>
 
           <textarea
+            ref={textareaRef}
             value={input}
             onChange={(e) => {
               setInput(e.target.value);
               if (error) setError(null);
             }}
-            placeholder="Type or speak your message here…"
+            placeholder="Type or speak in English, മലയാളം, or Manglish…"
             rows={5}
-            className={`font-readable w-full resize-none bg-transparent outline-none placeholder:opacity-50 ${textSizeClass}`}
-            style={{ color: "var(--text)" }}
+            className={`font-readable w-full resize-none overflow-y-auto bg-transparent outline-none placeholder:opacity-50 ${textSizeClass}`}
+            style={{ color: "var(--text)", minHeight: "140px" }}
           />
 
           <div
@@ -410,10 +676,42 @@ export default function GrammarLeeApp() {
               color: "var(--text-muted)",
             }}
           >
-            <span>Tip: Use your phone mic to dictate.</span>
+            <span>
+              {saveStatus === "error"
+                ? "Could not save draft on device"
+                : input.trim()
+                  ? "✓ Auto-saved on this phone"
+                  : "Tip: Use your phone mic to dictate."}
+            </span>
             <span>{input.length} chars</span>
           </div>
         </section>
+
+        {/* Undo banner after Clear */}
+        {undoSnapshot && (
+          <div
+            className="flex items-center justify-between rounded-2xl border px-4 py-3 text-sm"
+            style={{
+              borderColor: "var(--border)",
+              backgroundColor: "var(--surface)",
+              color: "var(--text)",
+            }}
+          >
+            <span>Draft cleared (also saved in History).</span>
+            <button
+              type="button"
+              onClick={handleUndoClear}
+              className="flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold transition active:scale-95"
+              style={{
+                backgroundColor: "var(--chip-active-bg)",
+                color: "var(--chip-active-text)",
+              }}
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              Undo
+            </button>
+          </div>
+        )}
 
         {/* Tone Selector */}
         <section className="space-y-2">
@@ -452,6 +750,7 @@ export default function GrammarLeeApp() {
           type="button"
           onClick={() => runCheck()}
           disabled={loading || !input.trim()}
+          aria-busy={loading}
           className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-2xl text-base font-bold transition active:scale-[0.98] disabled:opacity-50"
           style={{
             backgroundColor: "var(--accent)",
@@ -477,7 +776,7 @@ export default function GrammarLeeApp() {
 
         {/* Result Section */}
         {result && (
-          <div ref={resultRef} className="space-y-4 pt-2">
+          <div ref={resultRef} className="scroll-mt-20 space-y-4 pt-2">
             {/* Polished Message Card */}
             <section
               className="rounded-3xl border p-4 shadow-sm"
@@ -533,7 +832,10 @@ export default function GrammarLeeApp() {
                 >
                   {copiedKey === "polished" ? (
                     <>
-                      <Check className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                      <Check
+                        className="h-4 w-4"
+                        style={{ color: "var(--accent)" }}
+                      />
                       Copied!
                     </>
                   ) : (
@@ -596,7 +898,10 @@ export default function GrammarLeeApp() {
                 >
                   {copiedKey === "check" ? (
                     <>
-                      <Check className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                      <Check
+                        className="h-4 w-4"
+                        style={{ color: "var(--accent)" }}
+                      />
                       Copied!
                     </>
                   ) : (
@@ -637,7 +942,10 @@ export default function GrammarLeeApp() {
                 >
                   What improved
                 </h2>
-                <ul className="space-y-1.5 text-sm" style={{ color: "var(--text)" }}>
+                <ul
+                  className="space-y-1.5 text-sm"
+                  style={{ color: "var(--text)" }}
+                >
                   {result.changes.map((item, idx) => (
                     <li key={idx} className="flex items-start gap-2">
                       <span
@@ -682,7 +990,9 @@ export default function GrammarLeeApp() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-base font-bold">Saved drafts on this phone</h2>
+              <h2 className="text-base font-bold">
+                Saved drafts on this phone
+              </h2>
               <button
                 type="button"
                 onClick={() => setShowDrafts(false)}
@@ -699,8 +1009,8 @@ export default function GrammarLeeApp() {
                 className="py-8 text-center text-sm"
                 style={{ color: "var(--text-muted)" }}
               >
-                No saved drafts yet. Checked messages will appear here
-                automatically.
+                No saved drafts yet. Anything you check, clear, or save will
+                appear here automatically.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -716,15 +1026,10 @@ export default function GrammarLeeApp() {
                     <button
                       type="button"
                       className="min-w-0 flex-1 text-left"
-                      onClick={() => {
-                        setInput(d.input);
-                        setTone(d.tone);
-                        setResult(d.result);
-                        setShowDrafts(false);
-                      }}
+                      onClick={() => handleRestoreDraft(d)}
                     >
                       <p className="font-readable line-clamp-2 text-sm font-medium">
-                        {d.result.polishedText}
+                        {d.result?.polishedText ?? d.input}
                       </p>
                       <p
                         className="mt-1 text-[11px]"
@@ -735,6 +1040,7 @@ export default function GrammarLeeApp() {
                           month: "short",
                         })}{" "}
                         · {TONE_OPTIONS.find((t) => t.id === d.tone)?.label}
+                        {!d.result ? " · Unchecked draft" : ""}
                       </p>
                     </button>
                     <button

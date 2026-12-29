@@ -17,7 +17,14 @@ export type DraftItem = {
   input: string;
   tone: Tone;
   outputMode: OutputMode;
-  result: CheckResult;
+  result: CheckResult | null;
+  updatedAt: number;
+};
+
+export type ActiveSession = {
+  input: string;
+  tone: Tone;
+  result: CheckResult | null;
   updatedAt: number;
 };
 
@@ -27,10 +34,4 @@ export const TONE_OPTIONS: { id: Tone; label: string; hint: string }[] = [
   { id: "casual", label: "WhatsApp", hint: "Friendly & relaxed" },
   { id: "post", label: "Facebook", hint: "Clean & engaging post" },
   { id: "shorter", label: "Shorter", hint: "Tight & to the point" },
-];
-
-export const OUTPUT_MODES: { id: OutputMode; label: string }[] = [
-  { id: "auto", label: "Keep language" },
-  { id: "en", label: "To English" },
-  { id: "ml", label: "മലയാളത്തിൽ" },
 ];
