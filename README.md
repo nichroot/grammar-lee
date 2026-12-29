@@ -4,6 +4,12 @@ A calm, phone-first grammar checker and **Malayalam ↔ English meaning double-c
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fnichroot%2Fgrammar-lee&env=GEMINI_API_KEY,APP_PIN&envDescription=GEMINI_API_KEY%20from%20Google%20AI%20Studio%20(free%20tier)%20and%20an%20optional%20family%20APP_PIN%20to%20keep%20your%20instance%20private.&envLink=https%3A%2F%2Faistudio.google.com%2Fapikey&project-name=grammar-lee&repository-name=grammar-lee)
 
+<p align="center">
+  <img src="public/screenshots/light-mode.png" alt="grammar·lee in Light Mode" width="280" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="public/screenshots/dark-mode.png" alt="grammar·lee in Dark Mode" width="280" />
+</p>
+
 ## Why I built this
 My father writes almost everything on his phone (a Nothing Phone 2a) — mostly Facebook posts and WhatsApp messages. His workflow was endearing and relatable: he would open **Google Translate** as a scratchpad just to brainstorm and double-check his messages. Even when writing in his mother tongue (**Malayalam**), he translated it to **English** to make sure it read right — and vice versa. On top of that, he was juggling **Grammarly** (which I really wanted to get off his phone).
 
