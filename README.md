@@ -2,6 +2,8 @@
 
 A calm, phone-first grammar checker and **Malayalam ↔ English meaning double-checker** built as an installable PWA — no ads, no upsells, no app-switching.
 
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fnichroot%2Fgrammar-lee&env=GEMINI_API_KEY,APP_PIN&envDescription=GEMINI_API_KEY%20from%20Google%20AI%20Studio%20(free%20tier)%20and%20an%20optional%20family%20APP_PIN%20to%20keep%20your%20instance%20private.&envLink=https%3A%2F%2Faistudio.google.com%2Fapikey&project-name=grammar-lee&repository-name=grammar-lee)
+
 ## Why I built this
 My father writes almost everything on his phone (a Nothing Phone 2a) — mostly Facebook posts and WhatsApp messages. His workflow was endearing and relatable: he would open **Google Translate** as a scratchpad just to brainstorm and double-check his messages. Even when writing in his mother tongue (**Malayalam**), he translated it to **English** to make sure it read right — and vice versa. On top of that, he was juggling **Grammarly** (which I really wanted to get off his phone).
 
@@ -16,39 +18,44 @@ So I built **grammar·lee** to combine both habits into one quiet, readable scre
 ## Features
 - **Auto-detect everything:** Works seamlessly with English, Malayalam, and Manglish.
 - **Simple tone presets:** `Natural`, `Polite`, `WhatsApp`, `Facebook`, and `Shorter` (style presets — Copy & Share work for any app).
+- **Never loses drafts:** Active typing auto-saves in real time on the phone (`localStorage`), snapshots unchecked drafts into History on app switch/refresh/clear, and shows an **Undo** banner after clearing.
 - **Malayalam script safety guard:** Enforces pure Malayalam Unicode script (`മലയാളം ലിപി`) and automatically retries if the model slips into romanized Manglish.
-- **Accessible & clean:** Light/Dark mode toggle, `A+`/`A-` text size toggle, generous tap targets, and `Inter` + `Noto Sans Malayalam` typography.
-- **Local drafts:** Recently checked messages are saved automatically on the phone (`localStorage`) so long Facebook posts are never lost.
+- **Accessible & clean:** Light/Dark mode toggle, `A+`/`A-` text size toggle, auto-growing text box, generous tap targets, and `Inter` + `Noto Sans Malayalam` typography.
 - **Installable Android PWA:** Supports "Add to Home screen" and Android **Web Share Target** so text shared from another app opens straight inside the draft box.
-- **Optional family PIN (`APP_PIN`):** Keeps the API private to your family with a one-time PIN prompt on the phone.
+- **Optional family PIN (`APP_PIN`):** Keeps your deployed instance private to your family with a one-time PIN prompt on the phone.
+
+## Deploy it for your own parent (2 minutes)
+1. Get a free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) *(note: consumer plans like Gemini Pro or ChatGPT Go don't include API keys directly)*.
+2. Click the **Deploy with Vercel** button above and enter:
+   - `GEMINI_API_KEY` — your key from Google AI Studio
+   - `APP_PIN` — *(recommended)* a short passcode so only your family can use your link
+3. Open your new `https://...vercel.app` link in **Chrome** on Android → menu (`⋮`) → **Add to Home screen** / **Install app**.
+4. Enter `APP_PIN` once on their phone — it remembers it permanently.
+
+### Adapt it for another language pair
+Edit [src/lib/config.ts](src/lib/config.ts) to customize the language labels, placeholder, and writing context for Hindi, Tamil, Telugu, Spanish, etc. (and update the script check in `src/app/api/check/route.ts` if using a non-Latin script).
+
+## Run locally
+```bash
+git clone https://github.com/nichroot/grammar-lee.git
+cd grammar-lee
+cp .env.example .env.local
+# Add your GEMINI_API_KEY (and optional APP_PIN) to .env.local
+npm install
+npm run dev
+```
+Open `http://localhost:3000`.
+
+## Privacy
+- All drafts and history are stored **strictly on the user's device** (`localStorage`). There is no database or analytics tracking.
+- Text is only sent to the host's configured **Google Gemini API** key when tapping **Check & Double-Check**.
+- Your `GEMINI_API_KEY` stays server-side in environment variables and is never exposed to the browser.
 
 ## Tech stack
 - Next.js 15 (App Router, TypeScript)
 - Tailwind CSS v4
 - Gemini REST API (`gemini-2.5-flash` by default, configurable via `GEMINI_MODEL`)
-- Deployed on Vercel
+- Vercel (`bom1` / Mumbai preferred region)
 
-## Setup locally
-
-1. Get a free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) (note: consumer plans like Gemini Pro / ChatGPT Go don't include API keys directly).
-2. Clone and run:
-   ```bash
-   cd grammar-lee
-   cp .env.example .env.local
-   # Add your GEMINI_API_KEY to .env.local
-   npm install
-   npm run dev
-   ```
-3. Open `http://localhost:3000`.
-
-## Deploy to Vercel & install on Android
-1. Import the repo into [Vercel](https://vercel.com).
-2. In **Project Settings → Environment Variables**, add:
-   - `GEMINI_API_KEY` — your key from Google AI Studio
-   - `GEMINI_MODEL` — *(optional)* defaults to `gemini-2.5-flash`
-   - `APP_PIN` — *(optional)* a short PIN so only your family can call `/api/check`
-3. Open the deployed `https://...vercel.app` link in **Chrome** on Android → menu (`⋮`) → **Add to Home screen** / **Install app**.
-
----
-
-made by **nichroot**
+## License
+[MIT](LICENSE) — made by **nichroot**

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { APP_CONFIG } from "@/lib/config";
 import type { CheckResult, OutputMode, Tone } from "@/lib/types";
 
 // Deploy close to India (Mumbai) for fast responses on mobile networks
@@ -199,20 +200,20 @@ export async function POST(req: NextRequest) {
           : "Keep polishedText in the same primary language as the input (if the input is Manglish—Malayalam typed in English letters—polish it into natural Malayalam script unless it is clearly meant to be English).";
 
     const systemPrompt = [
-      "You are a kind, careful writing assistant built for a father writing Facebook posts and WhatsApp messages in English and Malayalam.",
+      `You are a kind, careful writing assistant built for ${APP_CONFIG.audienceContext}.`,
       "Never invent facts, names, or dates the writer did not intend (keep existing emojis if appropriate).",
       "Be gentle and clear in explanations—avoid intimidating grammar jargon.",
       `Tone goal: ${TONE_INSTRUCTIONS[tone]}`,
       outputInstruction,
-      "Always provide checkTranslation in the OPPOSITE language of polishedText (if polishedText is English, checkTranslation MUST be natural Malayalam script; if polishedText is Malayalam, checkTranslation MUST be natural English). This lets the writer double-check the exact meaning and tone without opening Google Translate.",
-      "CRITICAL SCRIPT RULE: Whenever writing Malayalam in polishedText or checkTranslation, write strictly in proper Malayalam Unicode script (മലയാളം ലിപി). NEVER output Manglish or romanized Malayalam in English/Latin letters.",
+      `Always provide checkTranslation in the OPPOSITE language of polishedText (if polishedText is ${APP_CONFIG.primaryLanguage.name}, checkTranslation MUST be natural ${APP_CONFIG.secondaryLanguage.name} script; if polishedText is ${APP_CONFIG.secondaryLanguage.name}, checkTranslation MUST be natural ${APP_CONFIG.primaryLanguage.name}). This lets the writer double-check the exact meaning and tone without opening Google Translate.`,
+      `CRITICAL SCRIPT RULE: Whenever writing ${APP_CONFIG.secondaryLanguage.name} in polishedText or checkTranslation, write strictly in ${APP_CONFIG.secondaryLanguage.scriptDescription}. NEVER output ${APP_CONFIG.secondaryLanguage.romanizedName} or romanized ${APP_CONFIG.secondaryLanguage.name} in English/Latin letters.`,
     ].join("\n");
 
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-    const callGemini = async (extraInstruction?: string) => {
+    const callGeminiOnce = async (extraInstruction?: string) => {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
       try {
@@ -246,6 +247,16 @@ export async function POST(req: NextRequest) {
       } finally {
         clearTimeout(timeoutId);
       }
+    };
+
+    const callGemini = async (extraInstruction?: string) => {
+      const first = await callGeminiOnce(extraInstruction);
+      if (first.status === 503 || first.status === 429) {
+        // Brief retry for transient Gemini high-demand hiccups
+        await new Promise((r) => setTimeout(r, 800));
+        return callGeminiOnce(extraInstruction);
+      }
+      return first;
     };
 
     let response = await callGemini();

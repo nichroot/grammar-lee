@@ -18,6 +18,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import { APP_CONFIG } from "@/lib/config";
 import {
   TONE_OPTIONS,
   type ActiveSession,
@@ -511,7 +512,9 @@ export default function GrammarLeeApp() {
   const textSizeClass = fontScale === "large" ? "text-[18px]" : "text-[16px]";
 
   const formatLangLabel = (lang: "en" | "ml") =>
-    lang === "ml" ? "മലയാളം" : "English";
+    lang === APP_CONFIG.secondaryLanguage.code
+      ? APP_CONFIG.secondaryLanguage.nativeLabel
+      : APP_CONFIG.primaryLanguage.nativeLabel;
 
   return (
     <div className="min-h-dvh pb-16" style={{ backgroundColor: "var(--bg)" }}>
@@ -663,7 +666,7 @@ export default function GrammarLeeApp() {
               setInput(e.target.value);
               if (error) setError(null);
             }}
-            placeholder="Type or speak in English, മലയാളം, or Manglish…"
+            placeholder={APP_CONFIG.placeholder}
             rows={5}
             className={`font-readable w-full resize-none overflow-y-auto bg-transparent outline-none placeholder:opacity-50 ${textSizeClass}`}
             style={{ color: "var(--text)", minHeight: "140px" }}
