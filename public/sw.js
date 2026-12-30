@@ -1,4 +1,4 @@
-const CACHE_NAME = "grammar-lee-v2";
+const CACHE_NAME = "grammar-lee-v3";
 const APP_SHELL = ["/", "/icons/icon-192.svg", "/icons/icon-512.svg"];
 
 self.addEventListener("install", (event) => {

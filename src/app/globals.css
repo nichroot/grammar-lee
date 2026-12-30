@@ -50,12 +50,3 @@ body {
   );
   background-size: 16px 16px;
 }
-
-/* Smooth scrollbar hiding for horizontal tone chips on phone */
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}

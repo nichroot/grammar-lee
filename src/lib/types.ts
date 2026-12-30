@@ -1,3 +1,5 @@
+export const MAX_INPUT_CHARS = 3000;
+
 export type Tone = "natural" | "polite" | "casual" | "post" | "shorter";
 
 export type OutputMode = "auto" | "en" | "ml";
@@ -25,6 +27,7 @@ export type ActiveSession = {
   input: string;
   tone: Tone;
   result: CheckResult | null;
+  resultTone?: Tone;
   updatedAt: number;
 };
 

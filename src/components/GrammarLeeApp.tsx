@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { APP_CONFIG } from "@/lib/config";
 import {
+  MAX_INPUT_CHARS,
   TONE_OPTIONS,
   type ActiveSession,
   type CheckResult,
@@ -87,8 +88,10 @@ export default function GrammarLeeApp() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CheckResult | null>(null);
+  const [resultTone, setResultTone] = useState<Tone>("natural");
 
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">("idle");
+  const [savedFlash, setSavedFlash] = useState(false);
   const [copiedKey, setCopiedKey] = useState<"polished" | "check" | null>(null);
   const [isDark, setIsDark] = useState(false);
   const [fontScale, setFontScale] = useState<FontScale>("large");
@@ -98,22 +101,35 @@ export default function GrammarLeeApp() {
 
   const [undoSnapshot, setUndoSnapshot] = useState<ClearedSnapshot | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [pin, setPin] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
   const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
 
   const resultRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const latestStateRef = useRef({ input: "", tone: "natural" as Tone, result: null as CheckResult | null });
+  const latestStateRef = useRef({
+    input: "",
+    tone: "natural" as Tone,
+    result: null as CheckResult | null,
+    resultTone: "natural" as Tone,
+  });
 
   // Always keep a ref with the latest state for synchronous pagehide/visibility saves
   useEffect(() => {
-    latestStateRef.current = { input, tone, result };
-  }, [input, tone, result]);
+    latestStateRef.current = { input, tone, result, resultTone };
+  }, [input, tone, result, resultTone]);
 
   const persistActiveSession = useCallback(
-    (nextInput: string, nextTone: Tone, nextResult: CheckResult | null) => {
+    (
+      nextInput: string,
+      nextTone: Tone,
+      nextResult: CheckResult | null,
+      nextResultTone?: Tone
+    ) => {
       if (!nextInput.trim() && !nextResult) {
         try {
           localStorage.removeItem(SESSION_KEY);
@@ -128,6 +144,7 @@ export default function GrammarLeeApp() {
         input: nextInput,
         tone: nextTone,
         result: nextResult,
+        resultTone: nextResultTone ?? nextTone,
         updatedAt: Date.now(),
       };
       const ok = writeJson(SESSION_KEY, payload);
@@ -227,7 +244,10 @@ export default function GrammarLeeApp() {
     } else if (savedSession) {
       if (typeof savedSession.input === "string") setInput(savedSession.input);
       if (savedSession.tone) setTone(savedSession.tone);
-      if (savedSession.result) setResult(savedSession.result);
+      if (savedSession.result) {
+        setResult(savedSession.result);
+        setResultTone(savedSession.resultTone ?? savedSession.tone ?? "natural");
+      }
       if (savedSession.input?.trim()) setSaveStatus("saved");
     }
 
@@ -238,18 +258,22 @@ export default function GrammarLeeApp() {
   useEffect(() => {
     if (!hydrated) return;
     const timer = setTimeout(() => {
-      persistActiveSession(input, tone, result);
+      persistActiveSession(input, tone, result, resultTone);
     }, 150);
     return () => clearTimeout(timer);
-  }, [hydrated, input, tone, result, persistActiveSession]);
+  }, [hydrated, input, tone, result, resultTone, persistActiveSession]);
 
   // Also save synchronously when switching apps, hiding tab, or closing/refreshing on Android
   useEffect(() => {
     if (!hydrated) return;
     const flushNow = () => {
-      const { input: curInput, tone: curTone, result: curResult } =
-        latestStateRef.current;
-      persistActiveSession(curInput, curTone, curResult);
+      const {
+        input: curInput,
+        tone: curTone,
+        result: curResult,
+        resultTone: curResultTone,
+      } = latestStateRef.current;
+      persistActiveSession(curInput, curTone, curResult, curResultTone);
       // Also snapshot substantial unchecked drafts into History when leaving the app
       if (curInput.trim().length >= 12) {
         upsertDraft(curInput, curTone, curResult);
@@ -280,22 +304,27 @@ export default function GrammarLeeApp() {
     el.style.height = `${nextHeight}px`;
   }, [input, fontScale]);
 
-  // Clean up undo timer on unmount
+  // Clean up timers on unmount
   useEffect(() => {
     return () => {
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (savedFlashTimerRef.current) clearTimeout(savedFlashTimerRef.current);
     };
   }, []);
 
-  // Close drafts drawer on Escape key
+  // Close drawers/modals on Escape key
   useEffect(() => {
-    if (!showDrafts) return;
+    if (!showDrafts && !showPinModal) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowDrafts(false);
+      if (e.key === "Escape") {
+        setShowDrafts(false);
+        setShowPinModal(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showDrafts]);
+  }, [showDrafts, showPinModal]);
 
   const toggleTheme = () => {
     const nextDark = !isDark;
@@ -304,6 +333,11 @@ export default function GrammarLeeApp() {
     try {
       localStorage.setItem(THEME_KEY, nextDark ? "dark" : "light");
     } catch {}
+    // Keep Android browser/status bar color in sync with chosen theme
+    const metas = document.querySelectorAll('meta[name="theme-color"]');
+    metas.forEach((meta) => {
+      meta.setAttribute("content", nextDark ? "#0c0c0c" : "#f5f5f3");
+    });
   };
 
   const toggleFontScale = () => {
@@ -325,9 +359,14 @@ export default function GrammarLeeApp() {
   const handleSaveDraftManually = () => {
     if (!input.trim()) return;
     upsertDraft(input, tone, result);
-    persistActiveSession(input, tone, result);
+    persistActiveSession(input, tone, result, resultTone);
     setSaveStatus("saved");
+    setSavedFlash(true);
+    if (savedFlashTimerRef.current) clearTimeout(savedFlashTimerRef.current);
+    savedFlashTimerRef.current = setTimeout(() => setSavedFlash(false), 1600);
   };
+
+  const isOverLimit = input.trim().length > MAX_INPUT_CHARS;
 
   const runCheck = async (overridePin?: string) => {
     if (loading) return;
@@ -336,11 +375,19 @@ export default function GrammarLeeApp() {
       setError("Type or paste your message first.");
       return;
     }
+    if (trimmed.length > MAX_INPUT_CHARS) {
+      setError(
+        `Please keep it under ${MAX_INPUT_CHARS} characters (currently ${trimmed.length}).`
+      );
+      return;
+    }
 
     // Save draft into history BEFORE making the network call so even offline/errors never lose it
     upsertDraft(input, tone, result);
-    persistActiveSession(input, tone, result);
+    persistActiveSession(input, tone, result, resultTone);
 
+    const requestTone = tone;
+    const usedPin = overridePin ?? pin;
     setLoading(true);
     setError(null);
 
@@ -348,9 +395,8 @@ export default function GrammarLeeApp() {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      const activePin = overridePin ?? pin;
-      if (activePin) {
-        headers["x-app-pin"] = activePin;
+      if (usedPin) {
+        headers["x-app-pin"] = usedPin;
       }
 
       const res = await fetch("/api/check", {
@@ -358,7 +404,7 @@ export default function GrammarLeeApp() {
         headers,
         body: JSON.stringify({
           text: trimmed,
-          tone,
+          tone: requestTone,
           outputMode: "auto",
         }),
       });
@@ -371,9 +417,27 @@ export default function GrammarLeeApp() {
       }
 
       if (res.status === 401 && data?.error === "PIN_REQUIRED") {
+        if (usedPin) {
+          setPin("");
+          try {
+            localStorage.removeItem(PIN_KEY);
+          } catch {}
+          setPinError(data?.message || "Wrong PIN. Please try again.");
+        } else {
+          setPinError(null);
+        }
         setShowPinModal(true);
         setLoading(false);
         return;
+      }
+
+      // Only persist PIN once the server actually accepts it
+      if (overridePin) {
+        setPin(overridePin);
+        setPinError(null);
+        try {
+          localStorage.setItem(PIN_KEY, overridePin);
+        } catch {}
       }
 
       if (!res.ok) {
@@ -387,8 +451,9 @@ export default function GrammarLeeApp() {
 
       const parsed = data as CheckResult;
       setResult(parsed);
-      upsertDraft(input, tone, parsed);
-      persistActiveSession(input, tone, parsed);
+      setResultTone(requestTone);
+      upsertDraft(input, requestTone, parsed);
+      persistActiveSession(input, requestTone, parsed, requestTone);
 
       setTimeout(() => {
         resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -405,11 +470,11 @@ export default function GrammarLeeApp() {
   const handlePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = pinInput.trim();
-    if (!cleaned) return;
-    setPin(cleaned);
-    try {
-      localStorage.setItem(PIN_KEY, cleaned);
-    } catch {}
+    if (!cleaned) {
+      setPinError("Please enter the PIN.");
+      return;
+    }
+    setPinError(null);
     setShowPinModal(false);
     setPinInput("");
     runCheck(cleaned);
@@ -442,7 +507,8 @@ export default function GrammarLeeApp() {
 
     if (ok) {
       setCopiedKey(which);
-      setTimeout(() => setCopiedKey(null), 1800);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey(null), 1800);
     } else {
       setError("Could not copy automatically. Please select and copy the text.");
     }
@@ -478,8 +544,9 @@ export default function GrammarLeeApp() {
 
     setInput("");
     setResult(null);
+    setCopiedKey(null);
     setError(null);
-    persistActiveSession("", tone, null);
+    persistActiveSession("", tone, null, tone);
   };
 
   const handleUndoClear = () => {
@@ -488,10 +555,12 @@ export default function GrammarLeeApp() {
     setInput(undoSnapshot.input);
     setTone(undoSnapshot.tone);
     setResult(undoSnapshot.result);
+    setResultTone(undoSnapshot.tone);
     persistActiveSession(
       undoSnapshot.input,
       undoSnapshot.tone,
-      undoSnapshot.result
+      undoSnapshot.result,
+      undoSnapshot.tone
     );
     setUndoSnapshot(null);
   };
@@ -504,8 +573,10 @@ export default function GrammarLeeApp() {
     setInput(draft.input);
     setTone(draft.tone);
     setResult(draft.result);
+    setResultTone(draft.tone);
+    setCopiedKey(null);
     setError(null);
-    persistActiveSession(draft.input, draft.tone, draft.result);
+    persistActiveSession(draft.input, draft.tone, draft.result, draft.tone);
     setShowDrafts(false);
   };
 
@@ -517,7 +588,10 @@ export default function GrammarLeeApp() {
       : APP_CONFIG.primaryLanguage.nativeLabel;
 
   return (
-    <div className="min-h-dvh pb-16" style={{ backgroundColor: "var(--bg)" }}>
+    <div
+      className="min-h-dvh pb-[max(4rem,env(safe-area-inset-bottom))]"
+      style={{ backgroundColor: "var(--bg)" }}
+    >
       {/* Top Bar */}
       <header
         className="sticky top-0 z-20 border-b backdrop-blur-md nothing-dots"
@@ -638,8 +712,20 @@ export default function GrammarLeeApp() {
                       color: "var(--text)",
                     }}
                   >
-                    <Bookmark className="h-3.5 w-3.5" />
-                    Save
+                    {savedFlash ? (
+                      <>
+                        <Check
+                          className="h-3.5 w-3.5"
+                          style={{ color: "var(--accent)" }}
+                        />
+                        Saved!
+                      </>
+                    ) : (
+                      <>
+                        <Bookmark className="h-3.5 w-3.5" />
+                        Save
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -686,7 +772,15 @@ export default function GrammarLeeApp() {
                   ? "✓ Auto-saved on this phone"
                   : "Tip: Use your phone mic to dictate."}
             </span>
-            <span>{input.length} chars</span>
+            <span
+              className="tabular-nums font-medium"
+              style={isOverLimit ? { color: "var(--accent)" } : undefined}
+            >
+              {input.length}
+              {input.length > MAX_INPUT_CHARS * 0.8
+                ? ` / ${MAX_INPUT_CHARS}`
+                : " chars"}
+            </span>
           </div>
         </section>
 
@@ -716,9 +810,9 @@ export default function GrammarLeeApp() {
           </div>
         )}
 
-        {/* Tone Selector */}
-        <section className="space-y-2">
-          <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+        {/* Tone Selector — wraps cleanly so all 5 styles are visible without swiping */}
+        <section>
+          <div className="flex flex-wrap gap-2">
             {TONE_OPTIONS.map((opt) => {
               const active = tone === opt.id;
               return (
@@ -726,7 +820,7 @@ export default function GrammarLeeApp() {
                   key={opt.id}
                   type="button"
                   onClick={() => setTone(opt.id)}
-                  className="shrink-0 rounded-full border px-4 py-2.5 text-sm font-semibold transition active:scale-95"
+                  className="rounded-full border px-4 py-2 text-sm font-semibold transition active:scale-95"
                   style={
                     active
                       ? {
@@ -752,7 +846,7 @@ export default function GrammarLeeApp() {
         <button
           type="button"
           onClick={() => runCheck()}
-          disabled={loading || !input.trim()}
+          disabled={loading || !input.trim() || isOverLimit}
           aria-busy={loading}
           className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-2xl text-base font-bold transition active:scale-[0.98] disabled:opacity-50"
           style={{
@@ -802,7 +896,7 @@ export default function GrammarLeeApp() {
                     color: "var(--text-muted)",
                   }}
                 >
-                  {TONE_OPTIONS.find((t) => t.id === tone)?.label}
+                  {TONE_OPTIONS.find((t) => t.id === resultTone)?.label}
                 </span>
               </div>
 
@@ -994,7 +1088,7 @@ export default function GrammarLeeApp() {
           >
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-base font-bold">
-                Saved drafts on this phone
+                Saved drafts{drafts.length > 0 ? ` (${drafts.length})` : ""}
               </h2>
               <button
                 type="button"
@@ -1085,21 +1179,36 @@ export default function GrammarLeeApp() {
             <input
               type="password"
               inputMode="numeric"
+              autoComplete="one-time-code"
               value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
+              onChange={(e) => {
+                setPinInput(e.target.value);
+                if (pinError) setPinError(null);
+              }}
               placeholder="PIN"
               autoFocus
-              className="mb-4 w-full rounded-2xl border px-4 py-3 text-base outline-none"
+              className="mb-3 w-full rounded-2xl border px-4 py-3 text-base outline-none"
               style={{
-                borderColor: "var(--border)",
+                borderColor: pinError ? "var(--accent)" : "var(--border)",
                 backgroundColor: "var(--bg)",
                 color: "var(--text)",
               }}
             />
+            {pinError && (
+              <p
+                className="mb-3 text-xs font-medium"
+                style={{ color: "var(--accent)" }}
+              >
+                {pinError}
+              </p>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setShowPinModal(false)}
+                onClick={() => {
+                  setShowPinModal(false);
+                  setPinError(null);
+                }}
                 className="flex-1 rounded-2xl border py-3 text-sm font-semibold"
                 style={{ borderColor: "var(--border)" }}
               >

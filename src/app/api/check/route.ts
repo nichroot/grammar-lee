@@ -1,11 +1,16 @@
+import { createHash, timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { APP_CONFIG } from "@/lib/config";
-import type { CheckResult, OutputMode, Tone } from "@/lib/types";
+import {
+  MAX_INPUT_CHARS,
+  type CheckResult,
+  type OutputMode,
+  type Tone,
+} from "@/lib/types";
 
 // Deploy close to India (Mumbai) for fast responses on mobile networks
 export const preferredRegion = "bom1";
 
-const MAX_INPUT_CHARS = 3000;
 const GEMINI_TIMEOUT_MS = 20000;
 
 const TONE_INSTRUCTIONS: Record<Tone, string> = {
@@ -87,11 +92,35 @@ function isValidOutputMode(value: unknown): value is OutputMode {
   return value === "auto" || value === "en" || value === "ml";
 }
 
-function isMostlyMalayalam(text: string): boolean {
-  const malayalamCount = (text.match(/[\u0D00-\u0D7F]/g) || []).length;
+function pinsMatch(provided: string, required: string): boolean {
+  const a = createHash("sha256").update(provided).digest();
+  const b = createHash("sha256").update(required).digest();
+  return timingSafeEqual(a, b);
+}
+
+function isMostlySecondaryScript(text: string): boolean {
+  const secondaryCount = (text.match(/[\u0D00-\u0D7F]/g) || []).length;
   const latinCount = (text.match(/[A-Za-z]/g) || []).length;
-  if (malayalamCount === 0) return false;
-  return malayalamCount >= latinCount;
+  if (secondaryCount === 0) return false;
+  return secondaryCount >= latinCount;
+}
+
+function isResultValidForScript(parsed: CheckResult): boolean {
+  const secondaryCode = APP_CONFIG.secondaryLanguage.code;
+  if (parsed.polishedLanguage === parsed.checkTranslationLanguage) return false;
+  if (
+    parsed.polishedLanguage === secondaryCode &&
+    !isMostlySecondaryScript(parsed.polishedText)
+  ) {
+    return false;
+  }
+  if (
+    parsed.checkTranslationLanguage === secondaryCode &&
+    !isMostlySecondaryScript(parsed.checkTranslation)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function safeParseResult(raw: string): CheckResult | null {
@@ -120,7 +149,10 @@ function safeParseResult(raw: string): CheckResult | null {
       checkTranslationLanguage: obj.checkTranslationLanguage,
       checkTranslation: obj.checkTranslation.trim(),
       changes: Array.isArray(obj.changes)
-        ? obj.changes.filter((c): c is string => typeof c === "string").slice(0, 4)
+        ? obj.changes
+            .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+            .map((c) => c.trim())
+            .slice(0, 4)
         : [],
       toneNote: typeof obj.toneNote === "string" ? obj.toneNote.trim() : "",
     };
@@ -134,9 +166,14 @@ export async function POST(req: NextRequest) {
     const requiredPin = process.env.APP_PIN?.trim();
     const providedPin = req.headers.get("x-app-pin")?.trim() ?? "";
 
-    if (requiredPin && providedPin !== requiredPin) {
+    if (requiredPin && !pinsMatch(providedPin, requiredPin)) {
       return NextResponse.json(
-        { error: "PIN_REQUIRED", message: "Please enter the family PIN." },
+        {
+          error: "PIN_REQUIRED",
+          message: providedPin
+            ? "Wrong PIN. Please try again."
+            : "Please enter the family PIN.",
+        },
         { status: 401 }
       );
     }
@@ -191,13 +228,15 @@ export async function POST(req: NextRequest) {
     }
 
     const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+    const primary = APP_CONFIG.primaryLanguage;
+    const secondary = APP_CONFIG.secondaryLanguage;
 
     const outputInstruction =
-      outputMode === "en"
-        ? "Write polishedText in natural English (translate if the input is Malayalam or mixed Manglish)."
-        : outputMode === "ml"
-          ? "Write polishedText in natural Malayalam script (translate if the input is English or Manglish written in English letters)."
-          : "Keep polishedText in the same primary language as the input (if the input is Manglish—Malayalam typed in English letters—polish it into natural Malayalam script unless it is clearly meant to be English).";
+      outputMode === primary.code
+        ? `Write polishedText in natural ${primary.name} (translate if the input is ${secondary.name} or mixed ${secondary.romanizedName}).`
+        : outputMode === secondary.code
+          ? `Write polishedText in ${secondary.scriptDescription} (translate if the input is ${primary.name} or ${secondary.romanizedName} written in English letters).`
+          : `Keep polishedText in the same primary language as the input (if the input is ${secondary.romanizedName}—${secondary.name} typed in English letters—polish it into ${secondary.scriptDescription} unless it is clearly meant to be ${primary.name}).`;
 
     const systemPrompt = [
       `You are a kind, careful writing assistant built for ${APP_CONFIG.audienceContext}.`,
@@ -205,8 +244,8 @@ export async function POST(req: NextRequest) {
       "Be gentle and clear in explanations—avoid intimidating grammar jargon.",
       `Tone goal: ${TONE_INSTRUCTIONS[tone]}`,
       outputInstruction,
-      `Always provide checkTranslation in the OPPOSITE language of polishedText (if polishedText is ${APP_CONFIG.primaryLanguage.name}, checkTranslation MUST be natural ${APP_CONFIG.secondaryLanguage.name} script; if polishedText is ${APP_CONFIG.secondaryLanguage.name}, checkTranslation MUST be natural ${APP_CONFIG.primaryLanguage.name}). This lets the writer double-check the exact meaning and tone without opening Google Translate.`,
-      `CRITICAL SCRIPT RULE: Whenever writing ${APP_CONFIG.secondaryLanguage.name} in polishedText or checkTranslation, write strictly in ${APP_CONFIG.secondaryLanguage.scriptDescription}. NEVER output ${APP_CONFIG.secondaryLanguage.romanizedName} or romanized ${APP_CONFIG.secondaryLanguage.name} in English/Latin letters.`,
+      `Always provide checkTranslation in the OPPOSITE language of polishedText (if polishedText is ${primary.name}, checkTranslation MUST be ${secondary.scriptDescription}; if polishedText is ${secondary.name}, checkTranslation MUST be natural ${primary.name}). This lets the writer double-check the exact meaning and tone without opening Google Translate.`,
+      `CRITICAL SCRIPT RULE: Whenever writing ${secondary.name} in polishedText or checkTranslation, write strictly in ${secondary.scriptDescription}. NEVER output ${secondary.romanizedName} or romanized ${secondary.name} in English/Latin letters.`,
     ].join("\n");
 
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -277,8 +316,19 @@ export async function POST(req: NextRequest) {
     }
 
     let data = await response.json();
-    let candidateText =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+    const firstCandidate = data?.candidates?.[0];
+    if (firstCandidate?.finishReason === "SAFETY") {
+      return NextResponse.json(
+        {
+          error: "SAFETY_BLOCK",
+          message:
+            "This message couldn't be processed automatically. Try rephrasing a word or two.",
+        },
+        { status: 422 }
+      );
+    }
+
+    let candidateText = firstCandidate?.content?.parts?.[0]?.text ?? "";
     let parsed = candidateText ? safeParseResult(candidateText) : null;
 
     if (!parsed) {
@@ -292,17 +342,10 @@ export async function POST(req: NextRequest) {
     }
 
     // Retry once if Gemini slipped into Manglish OR returned the same language in both cards
-    const needsRetry =
-      parsed.polishedLanguage === parsed.checkTranslationLanguage ||
-      (parsed.polishedLanguage === "ml" &&
-        !isMostlyMalayalam(parsed.polishedText)) ||
-      (parsed.checkTranslationLanguage === "ml" &&
-        !isMostlyMalayalam(parsed.checkTranslation));
-
-    if (needsRetry) {
+    if (!isResultValidForScript(parsed)) {
       try {
         response = await callGemini(
-          "RETRY WARNING: Ensure checkTranslationLanguage is the OPPOSITE of polishedLanguage, and write every Malayalam field strictly in pure Malayalam Unicode script (മലയാളം ലിപി) with zero romanized/Manglish words."
+          `RETRY WARNING: Ensure checkTranslationLanguage is the OPPOSITE of polishedLanguage, and write every ${secondary.name} field strictly in ${secondary.scriptDescription} with zero romanized/${secondary.romanizedName} words.`
         );
         if (response.ok) {
           data = await response.json();
@@ -311,7 +354,8 @@ export async function POST(req: NextRequest) {
           const retryParsed = candidateText
             ? safeParseResult(candidateText)
             : null;
-          if (retryParsed) {
+          // Only swap in the retry if it actually passes the script check
+          if (retryParsed && isResultValidForScript(retryParsed)) {
             parsed = retryParsed;
           }
         }
